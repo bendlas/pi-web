@@ -430,12 +430,30 @@ describe("plugin delivery artifacts", () => {
       ["dist/pi-web-plugins/files/browser/pi-web-plugin.licenses.md", "@codemirror/view"],
       ["dist/pi-web-plugins/terminal/browser/pi-web-plugin.licenses.md", "@xterm/xterm"],
       ["dist/pi-web-plugins/code-highlight/browser/pi-web-plugin.licenses.md", "highlight.js"],
+      ["dist/pi-web-plugins/nix/browser/pi-web-plugin.licenses.md", "highlight.js"],
       ["dist/pi-web-plugins/mermaid/browser/pi-web-plugin.licenses.md", "lit"],
       ["dist/pi-packages/mcp-manager/browser/pi-web-plugin.licenses.md", "lit"],
       ["dist/pi-packages/private-input/browser/pi-web-plugin.licenses.md", "lit"],
       ["dist/pi-packages/scheduled-tasks/browser/pi-web-plugin.licenses.md", "lit"],
       ["dist/pi-packages/relays/markdownDocument.licenses.md", "marked"],
     ]) expect(await readFile(join(repoRoot, file), "utf8"), file).toContain(`## ${dependency} - `);
+  });
+
+  it("ships Nix highlighting as a self-contained, enabled portable browser plugin", async () => {
+    const target = join(repoRoot, "dist/pi-web-plugins/nix");
+    expect(await recursiveFiles(target)).toEqual(["browser/pi-web-plugin.js", "browser/pi-web-plugin.licenses.md", "package.json"]);
+    const entry = await readFile(join(target, "browser/pi-web-plugin.js"), "utf8");
+    expect(moduleSpecifiers(entry)).toEqual([]);
+    expect(Buffer.byteLength(entry)).toBeLessThan(PI_WEB_PLUGIN_ARTIFACT_MAX_BYTES);
+    const catalog = new PiWebPluginCatalog({
+      roots: [{ path: join(repoRoot, "dist/pi-web-plugins"), source: "bundled", scope: "bundled" }],
+      packageProvider: { listPackages: () => [], getInstalledPath: () => undefined },
+    });
+    const snapshot = await catalog.snapshot();
+    expect(snapshot.diagnostics).toEqual([]);
+    expect(snapshot.plugins).toContainEqual(expect.objectContaining({
+      id: "nix", enabled: true, machineSpecific: false,
+    }));
   });
 
   describe("Mermaid browser package build", () => {

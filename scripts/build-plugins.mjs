@@ -19,13 +19,15 @@ const codeHighlightSourceDir = resolve(bundledPluginsSourceDir, "code-highlight"
 const codeHighlightOutputDir = resolve(bundledPluginsOutputDir, "code-highlight");
 // elkjs 0.12 and later, bundled by Mermaid; PI WEB uses the EPL-2.0 option.
 const ELKJS_DUAL_LICENSE = "EPL-2.0 OR GPL-3.0-or-later";
+const nixPluginSourceDir = resolve(bundledPluginsSourceDir, "nix");
+const nixPluginOutputDir = resolve(bundledPluginsOutputDir, "nix");
 
 // Two independent source trees ship inside the npm package: bundled PI WEB
 // plugins (discovered by directory scan, see PiWebPluginCatalog) and Pi
 // packages that ship alongside them without being discovered that way (for
 // example a Pi package that is installed rather than scanned). They retain
 // separate output roots so neither becomes a discovery root for the other.
-// Files, Terminal, Mermaid, and Code highlighting are exceptions to plain transpilation: each
+// Files, Terminal, Mermaid, Code highlighting, and Nix are exceptions to plain transpilation: each
 // browser entry is replaced below by a self-contained bundle. Terminal also
 // keeps a package-local transpiled server graph. Workflows bundles its server
 // entry against the public host API for standalone delivery.
@@ -56,6 +58,7 @@ async function buildAll() {
           await realpath(terminalPluginSourceDir),
           await realpath(mermaidPluginSourceDir),
           await realpath(codeHighlightSourceDir),
+          await realpath(nixPluginSourceDir),
         ])
       : new Set();
     const result = target.label === "package"
@@ -66,6 +69,7 @@ async function buildAll() {
       await buildTerminalPackage(terminalPluginSourceDir, terminalPluginOutputDir);
       await buildMermaidPackage(mermaidPluginSourceDir, mermaidPluginOutputDir);
       await buildFilesBrowserPackage(codeHighlightSourceDir, codeHighlightOutputDir);
+      await buildFilesBrowserPackage(nixPluginSourceDir, nixPluginOutputDir);
     } else {
       for (const [packageName, config] of [
         ["relays", "vite.config.mjs"],
@@ -90,7 +94,7 @@ async function buildAll() {
       });
     }
     const suffix = result.transpiled === 1 ? "file" : "files";
-    const bundleSuffix = target.rootDir === bundledPluginsSourceDir ? " and the Files/Terminal/Mermaid/Code highlighting browser bundles" : "";
+    const bundleSuffix = target.rootDir === bundledPluginsSourceDir ? " and the Files/Terminal/Mermaid/Code highlighting/Nix browser bundles" : "";
     console.log(`[plugins] built ${String(result.transpiled)} TypeScript ${target.label} ${suffix}${bundleSuffix} into ${relative(cwd, target.outDir)}`);
   }
   await writeFile(readyPath, "ready\n");
