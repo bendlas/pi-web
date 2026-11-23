@@ -56,7 +56,7 @@ it("dismisses only the completed workspace run tied to the private start credent
     kind: "node",
     spawn(_options, handlers) {
       children.push(handlers);
-      return { write: vi.fn(), resize: vi.fn(), dispose: vi.fn() };
+      return { pid: 1, write: vi.fn(), resize: vi.fn(), kill: vi.fn(), dispose: vi.fn() };
     },
   });
   services.push(service);

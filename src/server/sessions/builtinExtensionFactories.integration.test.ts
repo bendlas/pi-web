@@ -110,6 +110,7 @@ describe("builtin extension factories load through DefaultResourceLoader", () =>
           ...createSubsessionToolDefinitions(directory, {
             spawn: unexpectedRunEndingCall, list: unexpectedRunEndingCall, join: unexpectedRunEndingCall,
             check: unexpectedRunEndingCall, read: unexpectedRunEndingCall,
+            steer: unexpectedRunEndingCall,
             stop: unexpectedRunEndingCall, resume: unexpectedRunEndingCall, archive: unexpectedRunEndingCall,
           })],
       }));

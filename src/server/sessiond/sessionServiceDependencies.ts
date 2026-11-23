@@ -46,6 +46,9 @@ export interface SessionServiceDependencyInput {
   /** Auto-cancel delay for extension dialogs whose extension set no timeout; `0` waits forever. */
   extensionDialogsTimeoutMs: number;
   sessionIdleEvictionMs: number;
+  /** When true, watch the session-store directories and re-read only the changed file on an
+   *  external rename, instead of re-enumerating every session on a timer. Production enables it. */
+  watchSessionNames?: PiSessionServiceDependencies["watchSessionNames"];
 }
 
 /**
@@ -87,6 +90,7 @@ export function sessionServiceDependencies(input: SessionServiceDependencyInput)
     // model lists are refreshing at the same time.
     catalogRefreshStatus: input.catalogRefreshStatus,
     config: input.config,
+    ...(input.watchSessionNames === undefined ? {} : { watchSessionNames: input.watchSessionNames }),
     sessionManager: input.sessionManager,
   };
 }
