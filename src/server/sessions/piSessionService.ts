@@ -474,6 +474,17 @@ export interface PiSessionManagerGateway {
    * `resolveSessionFile`.
    */
   listAll(): Promise<PiSessionListEntry[]>;
+  /**
+   * Lightweight streaming summary of a single session file (memoized). The
+   * session-name file watch uses this to re-read only the file that changed
+   * instead of re-listing every session.
+   */
+  readSessionSummary?(sessionFile: string): Promise<PiSessionListEntry | undefined>;
+  /**
+   * Root directories whose session files should be watched for external renames:
+   * the default pi store plus any env-configured session dir.
+   */
+  listWatchRoots?(): string[];
   open(path: string): PiSessionManager;
 }
 
@@ -1157,6 +1168,11 @@ function createPiWebEditToolDefinition(cwd: string) {
 
 export interface PiSessionServiceDependencies {
   sessionEvents?: PiSessionEventConnections;
+  /** When true, watch the session-store directories for external renames and
+   *  re-read only the changed file instead of re-enumerating every session on a
+   *  timer. Production (sessiond) enables this; tests leave it off so they can
+   *  drive name detection manually. */
+  watchSessionNames?: boolean;
   agentDir: string;
   sessionManager: PiSessionManagerGateway;
   archiveStore?: SessionArchiveRepository;
@@ -1246,6 +1262,12 @@ const IDLE_EVICTION_SWEEP_MS = 60_000;
 const PASSIVE_SESSION_READ_GRACE_MS = 60_000;
 
 type SessionOpenOptions = Pick<CreateSessionRuntimeOptions, "notificationGeneration" | "notifications"> & { writableOnly?: boolean; passiveRead?: boolean; expectedSessionFile?: string };
+
+/** How often the background session-name scan re-enumerates every session. Names change rarely, so
+ * this is decoupled from the 2s heartbeat: the scan only needs to catch renames written outside the
+ * daemon, not track active work. */
+/** Collapse the burst of fs events a single session rename emits into one rescan. */
+const SESSION_FILE_WATCH_DEBOUNCE_MS = 100;
 
 export class PiSessionService implements SessionRouteService {
   private readonly active = new Map<string, ActiveSession<PiSessionRuntime>>();
@@ -1496,6 +1518,7 @@ export class PiSessionService implements SessionRouteService {
       },
       { listSessionNames: (cwd) => this.listSessionNames(cwd) },
     );
+    if (deps.watchSessionNames === true) this.startSessionNameWatching();
   }
 
   activeCount(): number {
@@ -1609,6 +1632,19 @@ export class PiSessionService implements SessionRouteService {
     this.unreadPublicationStopped = true;
     this.clearUnreadPublicationRetry();
     clearInterval(this.heartbeat);
+    if (this.sessionWatchTimer !== undefined) {
+      clearTimeout(this.sessionWatchTimer);
+      this.sessionWatchTimer = undefined;
+    }
+    for (const watcher of this.sessionWatches) {
+      try {
+        watcher.close();
+      } catch {
+        // already closed
+      }
+    }
+    this.sessionWatches.length = 0;
+    this.sessionWatchPaths.clear();
     this.clearCompactionDrainTimers();
     // Same startup-park hazard as closeActive(): settle `session_start` dialogs
     // of sessions still binding extensions before awaiting their pending opens.
@@ -5698,6 +5734,23 @@ export class PiSessionService implements SessionRouteService {
     }
   }
 
+  /** Last session name seen per session id, used to detect external `session_info` renames.
+   *  Populated on the first detection pass; afterwards a divergence emits a global `session.name` event. */
+  private readonly lastKnownSessionNames = new Map<string, string | undefined>();
+  /** Guards against emitting for every session on the very first detection pass (priming only). */
+  private sessionNamesPrimed = false;
+  /** Coalesces the background name scan. `listAll` can outlast a trigger, so without this guard
+   *  scans pile up and re-enumerate every session concurrently — the same unbounded pile-up the
+   *  workspace topology watcher had. At most one scan is ever in flight. The periodic 2s heartbeat no
+   *  longer drives this scan (it is now file-watch-triggered, see `startSessionNameWatching`), so the
+   *  only full pass is the startup prime; the file-watch path re-reads only the changed file. */
+  private nameScanRunning = false;
+  /** File-watch state for external session renames: the changed paths seen since
+   *  the last debounced flush, the flush timer, and the open store watches. */
+  private readonly sessionWatchPaths = new Set<string>();
+  private sessionWatchTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly sessionWatches: fs.FSWatcher[] = [];
+
   private publishSessionName(session: PiAgentSession): void {
     const previous = this.publishedSessionNames.get(session);
     if (previous?.sessionId === session.sessionId && previous.name === session.sessionName) return;
@@ -5707,6 +5760,122 @@ export class PiSessionService implements SessionRouteService {
       : { type: "session.name", sessionId: session.sessionId, name: session.sessionName } as const;
     this.events.publish(session.sessionId, event);
     this.events.publishGlobal(event);
+    // Keep the change-detection cache in sync so the background scan does not re-emit it.
+    this.lastKnownSessionNames.set(session.sessionId, session.sessionName);
+    // The rename appends a session_info entry, so the cached summary is already stale: drop it now.
+    if (session.sessionFile !== undefined && session.sessionFile !== "") this.sessionManager.invalidateSessionFile(session.sessionFile);
+  }
+
+  /**
+   * Detect sessions whose displayed name changed outside the daemon (e.g. an extension's
+   * `setSessionName` or any writer appending a `session_info` entry) and emit a global
+   * `session.name` event so clients live-update the listing without a manual reload.
+   *
+   * The first pass only primes the cache; subsequent passes diff against it and emit for deviations.
+   */
+  private detectSessionNameChanges(): Promise<void> {
+    if (this.nameScanRunning) return Promise.resolve();
+    this.nameScanRunning = true;
+    return this.sessionManager.listAll()
+      .then((entries) => {
+        const current = new Map<string, string | undefined>();
+        for (const entry of entries) current.set(entry.id, entry.name);
+        if (!this.sessionNamesPrimed) {
+          this.lastKnownSessionNames.clear();
+          for (const [id, name] of current) this.lastKnownSessionNames.set(id, name);
+          this.sessionNamesPrimed = true;
+          return;
+        }
+        for (const entry of entries) {
+          if (this.lastKnownSessionNames.get(entry.id) !== entry.name) {
+            this.events.publishGlobal({
+              type: "session.name",
+              sessionId: entry.id,
+              ...(entry.name === undefined ? {} : { name: entry.name }),
+            });
+          }
+        }
+        this.lastKnownSessionNames.clear();
+        for (const [id, name] of current) this.lastKnownSessionNames.set(id, name);
+      })
+      .catch(() => undefined)
+      .finally(() => { this.nameScanRunning = false; });
+  }
+
+  /** Begin file-watch-driven session-name detection: prime the known-name cache
+   *  against the current store, then watch the session-store roots so an external
+   *  rename (a `session_info` append) re-reads only the file that changed. Replaces
+   *  the old interval poll that re-enumerated every session on every heartbeat. */
+  private startSessionNameWatching(): void {
+    void this.detectSessionNameChanges().catch(() => undefined);
+    for (const root of this.sessionManager.listWatchRoots?.() ?? []) {
+      let watcher: fs.FSWatcher;
+      try {
+        watcher = fs.watch(root, { recursive: true }, (event, filename) => {
+          this.onSessionFileEvent(root, filename);
+        });
+      } catch (error) {
+        this.logger.info({ err: String(error), root }, "session name watch: failed to watch session store");
+        continue;
+      }
+      watcher.on("error", () => undefined);
+      this.sessionWatches.push(watcher);
+    }
+  }
+
+  private onSessionFileEvent(root: string, filename: string | Buffer | null): void {
+    if (filename === null) return;
+    const name = typeof filename === "string" ? filename : filename.toString("utf8");
+    if (!name.endsWith(".jsonl")) return;
+    this.sessionWatchPaths.add(join(root, name));
+    if (this.sessionWatchTimer !== undefined) clearTimeout(this.sessionWatchTimer);
+    this.sessionWatchTimer = setTimeout(() => {
+      this.sessionWatchTimer = undefined;
+      const paths = [...this.sessionWatchPaths];
+      this.sessionWatchPaths.clear();
+      void this.detectSessionNameChangesForFiles(paths);
+    }, SESSION_FILE_WATCH_DEBOUNCE_MS);
+  }
+
+  /** Process a burst of changed session files, coalesced by the watch debounce. */
+  private async detectSessionNameChangesForFiles(paths: string[]): Promise<void> {
+    if (this.nameScanRunning) return;
+    this.nameScanRunning = true;
+    try {
+      for (const path of paths) {
+        await this.detectSessionNameChangeForFile(path);
+      }
+    } finally {
+      this.nameScanRunning = false;
+    }
+  }
+
+  /** Re-read one changed session file and emit a `session.name` event if its name
+   *  diverged from the last seen name. Reads only the changed file (the scanner
+   *  memoizes it), so a single rename costs one file read rather than a full
+   *  store re-enumeration. */
+  private async detectSessionNameChangeForFile(path: string): Promise<void> {
+    let summary: PiSessionListEntry | undefined;
+    try {
+      summary = await this.sessionManager.readSessionSummary?.(path);
+    } catch {
+      return;
+    }
+    if (summary === undefined) return;
+    const previous = this.lastKnownSessionNames.get(summary.id);
+    if (previous === undefined) {
+      this.lastKnownSessionNames.set(summary.id, summary.name);
+      return;
+    }
+    if (previous !== summary.name) {
+      this.lastKnownSessionNames.set(summary.id, summary.name);
+      const event = summary.name === undefined
+        ? { type: "session.name", sessionId: summary.id } as const
+        : { type: "session.name", sessionId: summary.id, name: summary.name } as const;
+      this.events.publish(summary.id, event);
+      this.events.publishGlobal(event);
+      this.sessionManager.invalidateSessionFile(path);
+    }
   }
 
   private publishHeartbeats(): void {
