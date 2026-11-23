@@ -100,6 +100,7 @@ import { registerPairedPluginBackendRoutes } from "./sessiond/pluginBackendRoute
 import { registerWorkspaceRemovalRoutes } from "./sessiond/workspaceRemovalRoutes.js";
 import { createWorkspaceProviderRuntimeSnapshot } from "./workspaces/workspaceCatalog.js";
 import { WorkspaceRemovalService } from "./workspaces/workspaceRemovalService.js";
+import { WorkspaceTopologyWatcher } from "./workspaces/workspaceTopologyWatcher.js";
 
 const daemonEnvironment: NodeJS.ProcessEnv = Object.freeze({ ...process.env });
 const daemonLaunchCwd = process.cwd();
@@ -365,6 +366,7 @@ async function createSessionDaemonRuntime() {
       sessionEvents,
       agentDir: activeAgentProfile.dir,
       archiveStore: createConfiguredSessionArchiveStore(daemonEnvironment, config, app.log),
+      watchSessionNames: true,
       sessionPins: pins,
       workspaceActivity,
       logger: app.log,
@@ -458,6 +460,17 @@ async function createSessionDaemonRuntime() {
       notices: serverNotices,
       onMutation: (projectId) => { workspaceChanges.notify(projectId); },
     });
+    const workspaceTopologyWatcher = new WorkspaceTopologyWatcher({
+      eventHub,
+      projects,
+      catalog: workspaceProviders,
+      logger: {
+        warn: (details, message) => {
+          app.log.warn(details, message);
+        },
+      },
+    });
+    workspaceTopologyWatcher.start();
     const runtimeComponent = Object.freeze({
       // The deprecated-input report is fixed at startup: it was detected from
       // the captured pre-scrub daemon environment and the config snapshot this
@@ -470,6 +483,7 @@ async function createSessionDaemonRuntime() {
     const shutdown = async (): Promise<void> => {
       if (disposed) return;
       disposed = true;
+      workspaceTopologyWatcher.stop();
       await runSessionDaemonShutdown({
         logger: app.log,
         dependencies: {
