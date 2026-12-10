@@ -414,7 +414,7 @@ export function createSubsessionToolDefinitions(spawningCwd: string, deps: Subse
   const steerTool = defineTool<typeof SteerSubsessionParams, SteerSubsessionResult>({
     name: "steer_subsession",
     label: "Steer subsession",
-    description: "Send a steering message to a tracked child without waiting for it. A working child receives it after its current turn finishes its tool calls, before its next model call; an idle child receives it as a new turn. Never yields; do not poll.",
+    description: "Send a steering message to a tracked child without waiting for it. A working child receives it after its current turn finishes its tool calls, before its next model call; an idle child receives it as a new turn. Never yields; do not poll. To pause a child for compaction, stop it with manage_subsession, run the built-in `/compact` command through the session daemon (`POST /sessions/:id/commands/run` with JSON `{cwd, text: \"/compact\"}`), wait until `GET /sessions/:id/status?cwd=...` reports `isCompacting: false`, then resume it with manage_subsession. The daemon listens on `$PI_WEB_SESSIOND_SOCKET` or `$PI_WEB_DATA_DIR/sessiond.sock` (default `~/.pi-web/sessiond.sock`), for example via `curl --unix-socket`.",
     promptSnippet: "steer_subsession: redirect a tracked child's next turn without waiting",
     parameters: SteerSubsessionParams,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

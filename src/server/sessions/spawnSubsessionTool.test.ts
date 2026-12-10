@@ -128,8 +128,21 @@ describe("createSubsessionToolDefinitions", () => {
     expect(definitions.check.promptSnippet).toBe("check_subsession: inspect child status and available output; never yields");
     expect(definitions.read.description).toContain("Returning its complete latest final output acknowledges its lifecycle notice; filtered or historical-only reads do not.");
     expect(definitions.read.promptSnippet).toBe("read_subsession: inspect an available child transcript; never yields");
-    expect(definitions.steer.description).toBe("Send a steering message to a tracked child without waiting for it. A working child receives it after its current turn finishes its tool calls, before its next model call; an idle child receives it as a new turn. Never yields; do not poll.");
+    expect(definitions.steer.description).toContain("Send a steering message to a tracked child without waiting for it.");
+    expect(definitions.steer.description).toContain("Never yields; do not poll.");
     expect(definitions.steer.promptSnippet).toBe("steer_subsession: redirect a tracked child's next turn without waiting");
+  });
+
+  it("documents the stop, compact, wait, and resume workflow in steer_subsession", () => {
+    const { steer } = tools({});
+
+    expect(steer.description).toContain("/compact");
+    expect(steer.description).toContain("manage_subsession");
+    expect(steer.description).toContain("POST /sessions/:id/commands/run");
+    expect(steer.description).toContain("GET /sessions/:id/status?cwd=...");
+    expect(steer.description).toContain("isCompacting: false");
+    expect(steer.description).toContain("PI_WEB_SESSIOND_SOCKET");
+    expect(steer.description).toContain("sessiond.sock");
   });
 
   it("registers the parameterless yield action with terminal-batch guidance", () => {
